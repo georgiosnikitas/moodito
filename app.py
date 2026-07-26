@@ -178,20 +178,24 @@ PDF_ACCENT_RGB = (0.45, 0.36, 0.86)
 # About-window content shown from the clickable version footer.
 APP_AUTHOR = "Georgios Nikitas"
 ABOUT_DESCRIPTION = (
-    "Your mood, live in the menu bar. Moodito is a tiny, privacy-first macOS "
-    "menu bar companion that reads your face through the webcam and shows how "
-    "you're feeling right now — as a friendly emoji and label — without ever "
-    "leaving your Mac. No accounts, no cloud, no frames uploaded anywhere: "
-    "every detection happens 100% on-device.\n\n"
-    "But Moodito is more than a fun face emoji. It quietly builds a picture of "
-    "your emotional day, turns it into beautiful in-menu charts, and — if you "
-    "connect your favourite AI provider — writes you a personalised wellbeing "
-    "report with suggestions to feel better. Think of it as a gentle, always-on "
-    "mood mirror that lives one click away in your menu bar."
+    "Your mood, live in the menu bar. Moodito is a privacy-first macOS menu bar "
+    "companion that turns webcam-visible facial expressions into a live emoji "
+    "and a coarse label: happy, sad, surprised, angry, or neutral. When enabled, "
+    "multiple-face detection switches to a live count for up to five faces.\n\n"
+    "Facial-expression detection and history stay on your Mac; camera frames "
+    "are never uploaded. The local history powers at-a-glance charts and "
+    "statistics. Moodito also lets you adjust expression sensitivity and turn "
+    "multiple-face detection on or off, alongside break reminders, privacy "
+    "automations, and Command-key face gestures.\n\n"
+    "Mood Tips are optional. When you request one, Moodito sends aggregate "
+    "statistics for the selected period, plus any activity note you provide, "
+    "to your configured AI provider and returns a personalised wellbeing "
+    "report. Facial expression detection remains entirely on your Mac."
 )
 ABOUT_BOLD_PHRASES = (
     "Your mood, live in the menu bar.",
     "charts",
+    "Mood Tips are optional.",
     "wellbeing report",
 )
 
@@ -202,6 +206,33 @@ SAMPLE_INTERVAL = 0.15
 GESTURE_FACE_LOSS_GRACE_SECONDS = 1.0
 # Maximum faces MediaPipe detects in one camera frame.
 MAX_DETECTED_FACES = 5
+# Binary sensitivity control for whether multiple faces replace emotion inference.
+MULTI_FACE_SENSITIVITY = "multi_face"
+MULTI_FACE_SENSITIVITY_LEVELS = ("off", "on")
+DEFAULT_MULTI_FACE_SENSITIVITY = "on"
+SENSITIVITY_TARGETS = (*SENSITIVITY_EMOTIONS, MULTI_FACE_SENSITIVITY)
+
+
+def _sensitivity_levels(target: str) -> tuple[str, ...]:
+    if target == MULTI_FACE_SENSITIVITY:
+        return MULTI_FACE_SENSITIVITY_LEVELS
+    if target in SENSITIVITY_EMOTIONS:
+        return SENSITIVITY_LEVELS
+    return ()
+
+
+def _default_sensitivity(target: str) -> str:
+    if target == MULTI_FACE_SENSITIVITY:
+        return DEFAULT_MULTI_FACE_SENSITIVITY
+    return DEFAULT_SENSITIVITY
+
+
+def _sensitivity_title(target: str) -> str:
+    if target == MULTI_FACE_SENSITIVITY:
+        return "Multiple Faces"
+    return target.capitalize()
+
+
 # Privacy is opt-in so upgrading Moodito never changes the system unexpectedly.
 PRIVACY_CHANNELS = ("microphone", "speakers")
 PRIVACY_ACTIONS = (*PRIVACY_CHANNELS, "screen_brightness", "lock_screen")
@@ -2054,31 +2085,48 @@ class FaceWorker(threading.Thread):
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
             self._timestamp_ms += int(SAMPLE_INTERVAL * 1000)
             detection = landmarker.detect_for_video(mp_image, self._timestamp_ms)
-
-            face_count = len(detection.face_blendshapes)
-            if face_count > 1:
-                self._update_gesture({}, None, single_face=False)
-                self._set_result(
-                    EmotionResult(MULTI_FACE_LABEL, 1.0, face_count=face_count)
-                )
-            elif face_count == 1:
-                scores = {
-                    category.category_name: category.score
-                    for category in detection.face_blendshapes[0]
-                }
-                matrices = detection.facial_transformation_matrixes
-                pose = (
-                    pose_angles_from_matrix(matrices[0])
-                    if len(matrices) == 1
-                    else None
-                )
-                self._update_gesture(scores, pose)
-                self._set_result(infer_emotion(scores, self.sensitivity))
-            else:
-                self._update_gesture({}, None, single_face=False)
-                self._set_result(EmotionResult(NO_FACE_LABEL, 0.0, face_count=0))
+            self._process_detection(detection)
 
             self._stop.wait(SAMPLE_INTERVAL)
+
+    def _process_detection(self, detection) -> None:
+        """Update emotion and gesture state from one MediaPipe result."""
+        face_count = len(detection.face_blendshapes)
+        multi_face_enabled = (
+            self.sensitivity.get(
+                MULTI_FACE_SENSITIVITY,
+                DEFAULT_MULTI_FACE_SENSITIVITY,
+            )
+            == "on"
+        )
+        if face_count > 1 and multi_face_enabled:
+            self._update_gesture({}, None, single_face=False)
+            self._set_result(
+                EmotionResult(MULTI_FACE_LABEL, 1.0, face_count=face_count)
+            )
+            return
+
+        if face_count >= 1:
+            scores = {
+                category.category_name: category.score
+                for category in detection.face_blendshapes[0]
+            }
+            matrices = detection.facial_transformation_matrixes
+            pose = (
+                pose_angles_from_matrix(matrices[0])
+                if face_count == 1 and len(matrices) == 1
+                else None
+            )
+            self._update_gesture(
+                scores,
+                pose,
+                single_face=face_count == 1,
+            )
+            self._set_result(infer_emotion(scores, self.sensitivity))
+            return
+
+        self._update_gesture({}, None, single_face=False)
+        self._set_result(EmotionResult(NO_FACE_LABEL, 0.0, face_count=0))
 
 
 @rumps.notifications
@@ -3199,47 +3247,49 @@ class MooditoApp(rumps.App):
         return view, controls
 
     def _load_sensitivity(self) -> dict[str, str]:
-        """Return the per-emotion sensitivity, restored from settings.
+        """Return expression and multiple-face settings restored from disk.
 
-        Unknown emotions/levels fall back to the default so an edited or stale
+        Unknown targets/levels fall back to the default so an edited or stale
         settings file can never break inference.
         """
         stored = self._settings.get("sensitivity")
-        result = dict.fromkeys(SENSITIVITY_EMOTIONS, DEFAULT_SENSITIVITY)
+        result = {
+            target: _default_sensitivity(target)
+            for target in SENSITIVITY_TARGETS
+        }
         if isinstance(stored, dict):
-            for emotion in SENSITIVITY_EMOTIONS:
-                level = stored.get(emotion)
-                if level in SENSITIVITY_LEVELS:
-                    result[emotion] = level
+            for target in SENSITIVITY_TARGETS:
+                level = stored.get(target)
+                if level in _sensitivity_levels(target):
+                    result[target] = level
         return result
 
-    def _apply_sensitivity(self, emotion: str, level: str) -> None:
-        """Record a level for an emotion, share it with the worker, persist it.
+    def _apply_sensitivity(self, target: str, level: str) -> None:
+        """Record a sensitivity option, share it with the worker, and persist.
 
         Validates inputs so callers (including the settings window) can never
         store a bogus value.
         """
-        if emotion not in SENSITIVITY_EMOTIONS or level not in SENSITIVITY_LEVELS:
+        if level not in _sensitivity_levels(target):
             return
-        if self._sensitivity.get(emotion) == level:
+        if self._sensitivity.get(target) == level:
             return
-        previous = self._sensitivity[emotion]
-        self._sensitivity[emotion] = level
+        previous = self._sensitivity.get(target, _default_sensitivity(target))
+        self._sensitivity[target] = level
         self._worker.sensitivity = self._sensitivity
         self._settings["sensitivity"] = dict(self._sensitivity)
         save_settings(self._settings)
         self._send_notification(
             "sensitivity_changed",
-            f"{emotion.title()}: {previous.title()} to {level.title()}",
+            f"{_sensitivity_title(target)}: {previous.title()} to {level.title()}",
         )
 
     def open_sensitivity_window(self, _sender) -> None:
         """Show the Sensitivity dialog (a native NSAlert, like the other windows).
 
-        Built as an NSAlert with a custom accessory view holding one segmented
-        control per emotion, so it matches the Datetime Range / license windows
-        (Moodito icon, standard Apply/Cancel buttons). Changes are committed only
-        when Apply is clicked; Cancel discards them.
+        Built as an NSAlert with a custom accessory view holding segmented
+        controls for each expression and multiple-face detection. Changes are
+        committed only when Apply is clicked; Cancel discards them.
         """
         try:
             from AppKit import NSAlert, NSAlertFirstButtonReturn, NSApp, NSImage
@@ -3247,7 +3297,9 @@ class MooditoApp(rumps.App):
             view, controls = self._build_sensitivity_accessory()
             alert = NSAlert.alloc().init()
             alert.setMessageText_("Sensitivity")
-            alert.setInformativeText_("How readily each emotion is detected.")
+            alert.setInformativeText_(
+                "Adjust expression sensitivity and multiple-face detection."
+            )
             alert.addButtonWithTitle_("Apply")
             alert.addButtonWithTitle_("Cancel")
             icon = NSImage.alloc().initByReferencingFile_(resource_path(MENUBAR_ICON))
@@ -3263,15 +3315,20 @@ class MooditoApp(rumps.App):
     def _apply_sensitivity_from_controls(self, controls: dict) -> None:
         """Commit selected levels and summarize all changes in one alert."""
         changes = []
-        for emotion, control in controls.items():
+        for target, control in controls.items():
+            levels = _sensitivity_levels(target)
             index = int(control.selectedSegment())
-            if 0 <= index < len(SENSITIVITY_LEVELS):
-                level = SENSITIVITY_LEVELS[index]
-                previous = self._sensitivity.get(emotion)
-                if emotion in SENSITIVITY_EMOTIONS and previous != level:
-                    self._sensitivity[emotion] = level
+            if 0 <= index < len(levels):
+                level = levels[index]
+                previous = self._sensitivity.get(
+                    target,
+                    _default_sensitivity(target),
+                )
+                if previous != level:
+                    self._sensitivity[target] = level
                     changes.append(
-                        f"{emotion.title()}: {previous.title()} to {level.title()}"
+                        f"{_sensitivity_title(target)}: "
+                        f"{previous.title()} to {level.title()}"
                     )
         if not changes:
             return
@@ -3281,11 +3338,10 @@ class MooditoApp(rumps.App):
         self._send_notification("sensitivity_changed", "; ".join(changes))
 
     def _build_sensitivity_accessory(self):
-        """Build the NSAlert accessory view: one segmented control per emotion.
+        """Build the expression and multiple-face segmented controls.
 
-        Returns ``(view, {emotion: NSSegmentedControl})``. Plain frame-based
-        layout (no auto-layout); each control starts on the emotion's current
-        level.
+        Returns ``(view, {target: NSSegmentedControl})``. Plain frame-based
+        layout; each control starts on the target's current option.
         """
         from AppKit import (
             NSFont,
@@ -3299,20 +3355,27 @@ class MooditoApp(rumps.App):
         label_w = 120.0
         gap = 10.0
         control_w = 350.0
+        segment_w = control_w / len(SENSITIVITY_LEVELS)
         row_h = 34.0
         width = label_w + gap + control_w
-        n = len(SENSITIVITY_EMOTIONS)
+        n = len(SENSITIVITY_TARGETS)
         height = n * row_h
 
         view = NSView.alloc().initWithFrame_(NSMakeRect(0.0, 0.0, width, height))
         controls: dict[str, object] = {}
-        for i, emotion in enumerate(SENSITIVITY_EMOTIONS):
+        for i, target in enumerate(SENSITIVITY_TARGETS):
             row_y = height - (i + 1) * row_h
             label = NSTextField.alloc().initWithFrame_(
                 NSMakeRect(0.0, row_y + 7.0, label_w, 22.0)
             )
+            emoji_key = (
+                MULTI_FACE_LABEL
+                if target == MULTI_FACE_SENSITIVITY
+                else target
+            )
             label.setStringValue_(
-                f"{EMOTION_EMOJI.get(emotion, '')} {emotion.capitalize()}".strip()
+                f"{EMOTION_EMOJI.get(emoji_key, '')} "
+                f"{_sensitivity_title(target)}".strip()
             )
             label.setBezeled_(False)
             label.setDrawsBackground_(False)
@@ -3321,21 +3384,26 @@ class MooditoApp(rumps.App):
             label.setFont_(NSFont.systemFontOfSize_(13.0))
             view.addSubview_(label)
 
+            levels = _sensitivity_levels(target)
+            target_control_w = segment_w * len(levels)
             segmented = NSSegmentedControl.alloc().initWithFrame_(
-                NSMakeRect(label_w + gap, row_y + 5.0, control_w, 24.0)
+                NSMakeRect(label_w + gap, row_y + 5.0, target_control_w, 24.0)
             )
-            segmented.setSegmentCount_(len(SENSITIVITY_LEVELS))
+            segmented.setSegmentCount_(len(levels))
             segmented.setSegmentStyle_(NSSegmentStyleRounded)
-            for seg, level in enumerate(SENSITIVITY_LEVELS):
+            for seg, level in enumerate(levels):
                 segmented.setLabel_forSegment_(level.capitalize(), seg)
-                segmented.setWidth_forSegment_(control_w / len(SENSITIVITY_LEVELS), seg)
+                segmented.setWidth_forSegment_(segment_w, seg)
             segmented.setSelectedSegment_(
-                SENSITIVITY_LEVELS.index(
-                    self._sensitivity.get(emotion, DEFAULT_SENSITIVITY)
+                levels.index(
+                    self._sensitivity.get(
+                        target,
+                        _default_sensitivity(target),
+                    )
                 )
             )
             view.addSubview_(segmented)
-            controls[emotion] = segmented
+            controls[target] = segmented
 
         return view, controls
 
@@ -4994,9 +5062,9 @@ class MooditoApp(rumps.App):
         panel = NSSavePanel.savePanel()
         panel.setNameFieldStringValue_(MOOD_TIP_PDF_NAME)
         try:
-            from UniformTypeIdentifiers import UTTypePDF
+            import UniformTypeIdentifiers
 
-            panel.setAllowedContentTypes_([UTTypePDF])
+            panel.setAllowedContentTypes_([UniformTypeIdentifiers.UTTypePDF])
         except Exception:  # noqa: BLE001 - older macOS lacks UniformTypeIdentifiers
             panel.setAllowedFileTypes_(["pdf"])
         NSApp.activateIgnoringOtherApps_(True)

@@ -1986,7 +1986,9 @@ class TestMooditoAppInit:
         text = str(text_view.string())
         assert text == app.ABOUT_DESCRIPTION
         assert "Your mood, live in the menu bar." in text
-        assert "100% on-device" in text
+        assert "camera frames are never uploaded" in text
+        assert "Mood Tips are optional." in text
+        assert "aggregate statistics" in text
         assert "wellbeing report" in text
 
     def test_about_action_presents_version_author_and_description(
@@ -2590,6 +2592,10 @@ class TestSensitivity:
     def test_defaults_to_normal_for_every_emotion(self, full_app) -> None:
         for emotion in app.SENSITIVITY_EMOTIONS:
             assert full_app._sensitivity[emotion] == app.DEFAULT_SENSITIVITY
+        assert (
+            full_app._sensitivity[app.MULTI_FACE_SENSITIVITY]
+            == app.DEFAULT_MULTI_FACE_SENSITIVITY
+        )
 
     def test_menu_item_is_a_single_window_opener(self, full_app) -> None:
         # Sensitivity is a single item that opens the settings dialog.
@@ -2608,6 +2614,16 @@ class TestSensitivity:
         assert full_app._worker.sensitivity["happy"] == "high"
         assert saved and saved[-1]["sensitivity"]["happy"] == "high"
 
+    def test_apply_multiple_faces_updates_worker_and_persists(
+        self, full_app, monkeypatch
+    ) -> None:
+        saved = []
+        monkeypatch.setattr(app, "save_settings", lambda s: saved.append(s))
+        full_app._apply_sensitivity(app.MULTI_FACE_SENSITIVITY, "off")
+        assert full_app._sensitivity[app.MULTI_FACE_SENSITIVITY] == "off"
+        assert full_app._worker.sensitivity[app.MULTI_FACE_SENSITIVITY] == "off"
+        assert saved[-1]["sensitivity"][app.MULTI_FACE_SENSITIVITY] == "off"
+
     def test_apply_sensitivity_only_affects_its_emotion(
         self, full_app, monkeypatch
     ) -> None:
@@ -2624,6 +2640,8 @@ class TestSensitivity:
         before = dict(full_app._sensitivity)
         full_app._apply_sensitivity("happy", "bogus")
         full_app._apply_sensitivity("nope", "high")
+        full_app._apply_sensitivity("happy", "on")
+        full_app._apply_sensitivity(app.MULTI_FACE_SENSITIVITY, "high")
         assert full_app._sensitivity == before
         assert saved == []
 
@@ -2643,10 +2661,14 @@ class TestSensitivity:
         controls = {
             "happy": _FakeSegment(app.SENSITIVITY_LEVELS.index("high")),
             "angry": _FakeSegment(app.SENSITIVITY_LEVELS.index("low")),
+            app.MULTI_FACE_SENSITIVITY: _FakeSegment(
+                app.MULTI_FACE_SENSITIVITY_LEVELS.index("off")
+            ),
         }
         full_app._apply_sensitivity_from_controls(controls)
         assert full_app._sensitivity["happy"] == "high"
         assert full_app._sensitivity["angry"] == "low"
+        assert full_app._sensitivity[app.MULTI_FACE_SENSITIVITY] == "off"
 
     def test_apply_from_controls_ignores_out_of_range(
         self, full_app, monkeypatch
@@ -2656,37 +2678,74 @@ class TestSensitivity:
         full_app._apply_sensitivity_from_controls({"happy": _FakeSegment(99)})
         assert full_app._sensitivity == before
 
-    def test_build_accessory_has_a_control_per_emotion(self, full_app) -> None:
+    def test_build_accessory_has_a_control_per_target(self, full_app) -> None:
         _view, controls = full_app._build_sensitivity_accessory()
-        assert set(controls) == set(app.SENSITIVITY_EMOTIONS)
-        for emotion, control in controls.items():
-            assert control.segmentCount() == len(app.SENSITIVITY_LEVELS)
-            # Each control starts on the emotion's current level.
-            assert control.selectedSegment() == app.SENSITIVITY_LEVELS.index(
-                full_app._sensitivity[emotion]
+        assert set(controls) == set(app.SENSITIVITY_TARGETS)
+        for target, control in controls.items():
+            levels = app._sensitivity_levels(target)
+            assert control.segmentCount() == len(levels)
+            assert [
+                str(control.labelForSegment_(index))
+                for index in range(control.segmentCount())
+            ] == [level.capitalize() for level in levels]
+            assert control.selectedSegment() == levels.index(
+                full_app._sensitivity[target]
             )
+
+        multiple_faces = controls[app.MULTI_FACE_SENSITIVITY]
+        happy = controls["happy"]
+        assert app.MULTI_FACE_SENSITIVITY_LEVELS == ("off", "on")
+        emotion_segment_width = happy.widthForSegment_(0)
+        for index in range(multiple_faces.segmentCount()):
+            assert multiple_faces.widthForSegment_(index) == pytest.approx(
+                emotion_segment_width
+            )
+        assert multiple_faces.frame().size.width == pytest.approx(
+            emotion_segment_width * multiple_faces.segmentCount()
+        )
 
     def test_load_sensitivity_restores_valid_levels(
         self, data_dir, monkeypatch
     ) -> None:
-        app.save_settings({"sensitivity": {"happy": "high", "angry": "low"}})
+        app.save_settings(
+            {
+                "sensitivity": {
+                    "happy": "high",
+                    "angry": "low",
+                    app.MULTI_FACE_SENSITIVITY: "off",
+                }
+            }
+        )
         monkeypatch.setattr(app.FaceWorker, "start", lambda self: None)
         monkeypatch.setattr(app, "camera_authorization_status", lambda: 3)
         inst = app.MooditoApp()
         assert inst._sensitivity["happy"] == "high"
         assert inst._sensitivity["angry"] == "low"
+        assert inst._sensitivity[app.MULTI_FACE_SENSITIVITY] == "off"
         # Untouched emotions keep the default.
         assert inst._sensitivity["sad"] == app.DEFAULT_SENSITIVITY
 
     def test_load_sensitivity_ignores_invalid_values(
         self, data_dir, monkeypatch
     ) -> None:
-        app.save_settings({"sensitivity": {"happy": "bogus", "sad": 5}})
+        app.save_settings(
+            {
+                "sensitivity": {
+                    "happy": "bogus",
+                    "sad": 5,
+                    app.MULTI_FACE_SENSITIVITY: "high",
+                }
+            }
+        )
         monkeypatch.setattr(app.FaceWorker, "start", lambda self: None)
         monkeypatch.setattr(app, "camera_authorization_status", lambda: 3)
         inst = app.MooditoApp()
         assert inst._sensitivity["happy"] == app.DEFAULT_SENSITIVITY
         assert inst._sensitivity["sad"] == app.DEFAULT_SENSITIVITY
+        assert (
+            inst._sensitivity[app.MULTI_FACE_SENSITIVITY]
+            == app.DEFAULT_MULTI_FACE_SENSITIVITY
+        )
 
 
 class TestPrivacy:
@@ -4995,6 +5054,35 @@ class TestFaceWorkerRun:
             face_count=3,
         )
         assert infer_calls == []
+
+    def test_capture_loop_classifies_first_face_when_multiple_faces_disabled(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(app.cv2, "cvtColor", lambda *a, **k: "rgb")
+        monkeypatch.setattr(app.cv2, "COLOR_BGR2RGB", 0, raising=False)
+        monkeypatch.setattr(app.mp, "Image", lambda **k: "image")
+        infer_calls = []
+
+        def fake_infer(scores, sensitivity=None):
+            infer_calls.append((scores, sensitivity))
+            return EmotionResult("happy", 0.9)
+
+        monkeypatch.setattr(app, "infer_emotion", fake_infer)
+        worker = app.FaceWorker()
+        worker.sensitivity = {app.MULTI_FACE_SENSITIVITY: "off"}
+        landmarker = type(
+            "L", (), {"detect_for_video": lambda self, img, ts: _Detection(3)}
+        )()
+
+        worker._run_capture_loop(_FakeCap(worker, frames=1), landmarker)
+
+        assert worker.result == EmotionResult("happy", 0.9)
+        assert infer_calls == [
+            (
+                {"mouthSmileLeft": 0.6},
+                {app.MULTI_FACE_SENSITIVITY: "off"},
+            )
+        ]
 
     def test_capture_loop_reopens_after_many_read_failures(self, monkeypatch) -> None:
         worker = app.FaceWorker()

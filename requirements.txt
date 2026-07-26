@@ -616,6 +616,7 @@ pyobjc-core==12.2.1 ; sys_platform == 'darwin' \
     #   pyobjc-framework-coreaudio
     #   pyobjc-framework-coremedia
     #   pyobjc-framework-quartz
+    #   pyobjc-framework-uniformtypeidentifiers
 pyobjc-framework-avfoundation==12.2.1 ; sys_platform == 'darwin' \
     --hash=sha256:043aedd86adbc0a3bfe8f76d1a1ce920539e47b5dd5d965358f93e0063c9a53d \
     --hash=sha256:1ec2fdfe6eee51f12e7d933e0109ea8ad553acf4301c01f46b79d0a9d378d705 \
@@ -644,6 +645,7 @@ pyobjc-framework-cocoa==12.2.1 ; sys_platform == 'darwin' \
     #   pyobjc-framework-coreaudio
     #   pyobjc-framework-coremedia
     #   pyobjc-framework-quartz
+    #   pyobjc-framework-uniformtypeidentifiers
     #   rumps
 pyobjc-framework-coreaudio==12.2.1 ; sys_platform == 'darwin' \
     --hash=sha256:18717e6e106556fd4ffd0bdf6a6dae796fc9100c6b373e664437604dd0b9e94d \
@@ -683,6 +685,10 @@ pyobjc-framework-quartz==12.2.1 ; sys_platform == 'darwin' \
     # via
     #   -r requirements.in
     #   pyobjc-framework-avfoundation
+pyobjc-framework-uniformtypeidentifiers==12.2.1 ; sys_platform == 'darwin' \
+    --hash=sha256:1fb89d13aa3c2df8e6d6536f6df3493fe5a6caefd2a5adebf17c5af3b29ed4a2 \
+    --hash=sha256:ea08413ad895a7dfea13670e26548bcf5b00154084cdfb5d8f96603320e77cf3
+    # via -r requirements.in
 pyparsing==3.3.2 \
     --hash=sha256:850ba148bd908d7e2411587e247a1e4f0327839c40e2e5e6d05a007ecc69911d \
     --hash=sha256:c777f4d763f140633dcb6d8a3eda953bf7a214dc4eff598413c070bcdc117cbc

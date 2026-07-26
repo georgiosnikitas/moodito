@@ -8,33 +8,31 @@
 [![License](https://img.shields.io/github/license/georgiosnikitas/moodito)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/georgiosnikitas)
 
-**Your mood, live in the menu bar.** Moodito is a tiny, privacy-first macOS
-menu bar companion that reads your face through the webcam and shows how you're
-feeling right now — as a friendly emoji and label — without ever leaving your
-Mac. No accounts, no cloud, no frames uploaded anywhere: every detection happens
-100% on-device.
+**Your mood, live in the menu bar.** Moodito is a privacy-first macOS menu bar
+companion that turns webcam-visible facial expressions into a live emoji and a
+coarse label: happy, sad, surprised, angry, or neutral. When enabled,
+multiple-face detection switches to a live count for up to five faces.
 
-But Moodito is more than a fun face emoji. It quietly builds a picture of your
-emotional day, turns it into beautiful in-menu **charts**, and — if you connect
-your favourite AI provider — writes you a personalised **wellbeing report** with
-suggestions to feel better. Think of it as a gentle, always-on mood mirror that
-lives one click away in your menu bar.
+Facial-expression detection and history stay on your Mac; camera frames are
+never uploaded. The local history powers at-a-glance **charts** and statistics.
+Moodito also lets you adjust expression sensitivity and turn multiple-face
+detection on or off, alongside break reminders, privacy automations, and
+Command-key face gestures.
 
-Emotion recognition is powered by **Google's MediaPipe Face Landmarker**, which
-produces ARKit-style facial *blendshapes*. Moodito maps those blendshapes to a
-small set of coarse emotions: happy, sad, surprised, angry, and neutral. It can
-detect up to five faces in a frame and switches to a live face count whenever
-more than one person is visible.
+**Mood Tips are optional.** When you request one, Moodito sends aggregate
+statistics for the selected period, plus any activity note you provide, to your
+configured AI provider and returns a personalised **wellbeing report**. Facial
+expression detection remains entirely on your Mac.
 
 ## Features
 
 Everything lives in the menu bar dropdown — small, fast, and out of your way.
 
 - **🙂 Live emotion in the menu bar** — your current mood shown as an emoji +
-  label (e.g. `😀 happy`), refreshed several times a second. With multiple
-  people in view it shows the multi-face icon and count (e.g. `👥 3 faces`). The
-  top **Detected** row shows the recognised emotion and its confidence, or the
-  current face count.
+  label (e.g. `😀 happy`), refreshed several times a second. With multiple-face
+  detection enabled, several people in view switch it to the multi-face icon
+  and count (e.g. `👥 3 faces`). The top **Detected** row shows the recognised
+  emotion and its confidence, or the current face count.
 - **📊 Insights submenu** — a rich, at-a-glance dashboard built entirely from
   your own on-device history:
   - **Activity chart** — how much you've been at your Mac, by hour of day.
@@ -57,8 +55,8 @@ Everything lives in the menu bar dropdown — small, fast, and out of your way.
   **OpenAI**, any **OpenAI-compatible** endpoint, or local **Ollama**. Credentials
   are stored locally, and a built-in **Test** button verifies the connection
   before you save.
-- **🎚️ Adjustable sensitivity** — fine-tune detection per emotion (Low / Normal /
-  High) so Moodito reads *your* face the way you want.
+- **🎚️ Adjustable sensitivity** — fine-tune each expression independently and
+  turn multiple-face detection on or off.
 - **🔒 Automatic Privacy** — configure microphone mute, speaker mute, dimming
   every connected screen, and screen lock independently for **No Face** and
   **Multiple Faces**. A segmented trigger selector keeps the dialog focused
@@ -66,7 +64,8 @@ Everything lives in the menu bar dropdown — small, fast, and out of your way.
   (`0–59`) for all eight trigger/action combinations. Setting all three counters
   to `0` disables that action for that trigger. When the trigger ends, Moodito
   restores each screen's exact brightness, plus the audio levels and speaker
-  mute state that were active before Privacy engaged.
+  mute state that were active before Privacy engaged. Turning multiple-face
+  detection off prevents the **Multiple Faces** trigger from activating.
 - **🙂 Command-key face gestures** — hold **⌘ Command** and blink or tilt your
   head to control macOS. The
   **Gestures…** window appears directly after **Break Timer…** and lets you
@@ -123,7 +122,7 @@ pip install -r requirements.txt
 ## Run
 
 ```bash
-python app.py
+python3 app.py
 ```
 
 On first launch Moodito downloads the MediaPipe `face_landmarker.task` model
@@ -164,24 +163,25 @@ still require a fresh grant when the installed app is replaced.
 
 ## How it works
 
-1. `app.py` captures webcam frames with OpenCV on a background thread.
-2. Each frame is passed to MediaPipe Face Landmarker (`detect_for_video`).
-3. The 52 blendshape scores are mapped to an emotion in `emotion.py`.
-4. A `rumps` timer refreshes the menu bar title every 0.3s.
-5. Detections are logged on-device and aggregated into the **Insights** charts
-   and statistics over your selected date range.
-6. On request, the **Mood Tip** feature sends a summary of that range to your
-   configured AI provider to generate a wellbeing report, which you can export
-   as a styled PDF.
+1. `FaceWorker` samples webcam frames with OpenCV on a background thread.
+2. Each sampled frame is processed on-device by MediaPipe Face Landmarker
+  (`detect_for_video`), configured to detect up to five faces.
+3. For one face, `emotion.py` combines selected ARKit-style blendshape scores
+  into a coarse expression label. With several faces, Moodito reports the
+  count when multiple-face detection is on or classifies the first face when
+  it is off.
+4. A `rumps` timer refreshes the menu bar and records the current state every
+  0.3s.
+5. Recorded states are persisted locally and aggregated into the **Insights**
+  charts and statistics over your selected date range.
+6. On request, **Mood Tip** sends aggregate statistics for that range and any
+  activity note you provide to your configured AI provider. The returned
+  report can be exported as a styled PDF.
 
-Everything in steps 1–5 stays entirely on your Mac. Only the optional Mood Tip
-in step 6 contacts the AI provider you explicitly configure.
-
-## Tuning
-
-The emotion heuristics live in [`emotion.py`](emotion.py) in `infer_emotion()`.
-Adjust the linear weights or the `0.25` neutral threshold to make detection more
-or less sensitive.
+Camera frames and raw detection history stay entirely on your Mac. Mood Tip
+generation sends only the summary and activity note described above; AI
+provider setup separately sends a minimal connection-test prompt. Neither
+request includes camera frames.
 
 ## Licensing
 
