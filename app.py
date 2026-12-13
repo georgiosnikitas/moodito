@@ -13,7 +13,6 @@ import json
 import math
 import os
 import shutil
-import socket
 import ssl
 import subprocess
 import sys
@@ -70,22 +69,6 @@ MENUBAR_ICON = "assets/moodito.png"
 BMC_URL = "https://buymeacoffee.com/georgiosnikitas"
 # QR code image (bundled) shown under the Buy Me a Coffee menu item.
 BMC_QR = "assets/bmc_qr.png"
-# Lemon Squeezy storefront where a license can be purchased.
-LICENSE_BUY_URL = "https://georgiosnikitas.lemonsqueezy.com/"
-# Lemon Squeezy customer portal used to look up past orders / license keys.
-LICENSE_RESTORE_URL = "https://app.lemonsqueezy.com/my-orders"
-# Lemon Squeezy License API base (separate from the main API; no auth needed).
-LICENSE_API_BASE = "https://api.lemonsqueezy.com/v1/licenses"
-# Network timeout (seconds) for license API calls.
-LICENSE_API_TIMEOUT = 10
-# Title shown on every license-related alert dialog.
-LICENSE_ALERT_TITLE = "Moodito License"
-# How often (seconds) an active license is re-validated in the background.
-LICENSE_RECHECK_INTERVAL = 6 * 60 * 60
-# Outcomes returned by validate_license().
-LICENSE_VALID = "valid"  # confirmed active by Lemon Squeezy
-LICENSE_INVALID = "invalid"  # reachable, but expired/disabled/deactivated
-LICENSE_UNREACHABLE = "unreachable"  # network/server error (treated as transient)
 # Store the model in a writable per-user directory so it works both when run
 # from source and when packaged as a read-only .app bundle.
 DATA_DIR = os.path.expanduser("~/Library/Application Support/Moodito")
@@ -94,8 +77,6 @@ APP_BUNDLE_IDENTIFIER = "com.moodito.app"
 MODEL_PATH = os.path.join(DATA_DIR, MODEL_FILENAME)
 # Persisted user preferences (e.g. the "icon only" display mode).
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
-# Persisted license activation (key + Lemon Squeezy instance id).
-LICENSE_PATH = os.path.join(DATA_DIR, "license.json")
 # Persisted usage statistics (time + occurrences per emotion).
 STATS_PATH = os.path.join(DATA_DIR, "stats.json")
 # Raw per-sample detection log (one row per refresh tick).
@@ -323,10 +304,8 @@ NOTIFICATION_GROUPS = (
         ),
     ),
     (
-        "License & App",
+        "App",
         (
-            ("license_activated", "License activated", "checkmark.seal"),
-            ("license_deactivated", "License deactivated", "xmark.seal"),
             ("app_quit", "Moodito quit", "power"),
         ),
     ),
@@ -364,8 +343,6 @@ NOTIFICATION_MESSAGES = {
     "emotion_sad": ("Moodito", "Sad detected", "Moodito now detects a sad expression."),
     "emotion_no_face": ("Moodito", "No face detected", "No face is currently visible."),
     "emotion_multiple_faces": ("Moodito", "Multiple faces detected", "Multiple faces are currently visible."),
-    "license_activated": ("Moodito", "License activated", "Your Moodito license is active."),
-    "license_deactivated": ("Moodito", "License deactivated", "Your Moodito license is no longer active."),
     "app_quit": ("Moodito", "Moodito quit", "Tracking has stopped."),
 }
 EMOTION_NOTIFICATION_EVENTS = {
@@ -477,141 +454,6 @@ def save_settings(settings: dict) -> None:
             json.dump(settings, fh)
     except OSError:
         pass
-
-
-def load_license() -> dict:
-    """Load the stored license activation, or an empty dict if none exists."""
-    try:
-        with open(LICENSE_PATH, encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_license(license_data: dict) -> None:
-    """Persist the license activation to disk (best-effort)."""
-    try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(LICENSE_PATH, "w", encoding="utf-8") as fh:
-            json.dump(license_data, fh)
-    except OSError:
-        pass
-
-
-def clear_license() -> None:
-    """Remove the stored license activation (best-effort)."""
-    try:
-        os.remove(LICENSE_PATH)
-    except OSError:
-        pass
-
-
-def is_license_active(license_data: dict) -> bool:
-    """True if the stored license has both a key and an activation instance."""
-    return bool(license_data.get("license_key") and license_data.get("instance_id"))
-
-
-def mask_license_key(key: str) -> str:
-    """Mask a license key for display, revealing only the last 4 characters."""
-    key = (key or "").strip()
-    if not key:
-        return "—"
-    tail = key[-4:]
-    return f"•••• {tail}"
-
-
-def license_instance_name() -> str:
-    """A human label sent to Lemon Squeezy to identify this activation."""
-    try:
-        host = socket.gethostname() or "Mac"
-    except OSError:
-        host = "Mac"
-    return f"Moodito on {host}"
-
-
-def _license_api_request(action: str, params: dict) -> dict:
-    """POST to the Lemon Squeezy License API and return the parsed JSON body.
-
-    Returns the decoded response for both success (2xx) and documented client
-    errors (4xx), which also carry a JSON body with an ``error`` field.
-    """
-    url = f"{LICENSE_API_BASE}/{action}"
-    body = urllib.parse.urlencode(params).encode("utf-8")
-    request = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/x-www-form-urlencoded",
-        },
-    )
-    try:
-        with urllib.request.urlopen(
-            request, timeout=LICENSE_API_TIMEOUT, context=HTTPS_CONTEXT
-        ) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 429 or 500 <= exc.code < 600:
-            raise
-        try:
-            return json.load(exc)
-        except ValueError:
-            return {"error": f"HTTP {exc.code}"}
-
-
-def activate_license(key: str, instance_name: str) -> tuple[bool, str, str]:
-    """Activate a license key with Lemon Squeezy.
-
-    Returns (ok, message, instance_id). On success ``instance_id`` is the
-    non-empty Lemon Squeezy activation instance id.
-    """
-    try:
-        data = _license_api_request(
-            "activate", {"license_key": key, "instance_name": instance_name}
-        )
-    except (OSError, ValueError) as exc:
-        return False, f"could not reach license server: {exc}", ""
-    if not data.get("activated"):
-        return False, str(data.get("error") or "activation failed"), ""
-    instance = data.get("instance") if isinstance(data.get("instance"), dict) else {}
-    instance_id = str(instance.get("id") or "")
-    if not instance_id:
-        return False, "activation succeeded but no instance id was returned", ""
-    return True, "activated", instance_id
-
-
-def validate_license(key: str, instance_id: str) -> str:
-    """Validate a previously activated license key instance.
-
-    Returns one of ``LICENSE_VALID`` (still active), ``LICENSE_INVALID``
-    (reachable but expired/disabled/deactivated) or ``LICENSE_UNREACHABLE``
-    (network/server error — caller should treat as transient).
-    """
-    try:
-        data = _license_api_request(
-            "validate", {"license_key": key, "instance_id": instance_id}
-        )
-    except (OSError, ValueError):
-        return LICENSE_UNREACHABLE
-    return LICENSE_VALID if data.get("valid") else LICENSE_INVALID
-
-
-def deactivate_license(key: str, instance_id: str) -> tuple[bool, str]:
-    """Deactivate a license key instance with Lemon Squeezy.
-
-    Returns (ok, message).
-    """
-    try:
-        data = _license_api_request(
-            "deactivate", {"license_key": key, "instance_id": instance_id}
-        )
-    except (OSError, ValueError) as exc:
-        return False, f"could not reach license server: {exc}"
-    if data.get("deactivated"):
-        return True, "deactivated"
-    return False, str(data.get("error") or "deactivation failed")
 
 
 def ai_provider_config_error(provider: str, config: dict) -> str:
@@ -2230,21 +2072,6 @@ class MooditoApp(rumps.App):
             key: [0.0] * 24 for key in STAT_KEYS
         }
         self._set_default_range()
-        # Persisted Lemon Squeezy license activation (if any).
-        self._license = load_license()
-        self._license_active = is_license_active(self._license)
-        # Guards the license fields above, which are read on the main thread
-        # but mutated by background activate/deactivate/re-check threads.
-        self._license_lock = threading.Lock()
-        # Set while a license network call is in flight (prevents double taps).
-        self._license_busy = threading.Event()
-        # Pending alert text to show on the main thread after a network call.
-        self._license_alert: str | None = None
-        # Successful license transitions are also delivered on the main thread.
-        self._license_notification_event: str | None = None
-        # Set by a background license thread when the menu's license visibility
-        # (and any pending alert) need to be applied on the main thread.
-        self._license_dirty = threading.Event()
 
         # Build the live Insights submenu (charts + per-emotion table). The
         # range controls (Since/Range/Last 24 Hours) and the Download/Erase
@@ -2327,34 +2154,6 @@ class MooditoApp(rumps.App):
             )
         )
 
-        # License submenu (Lemon Squeezy). "Activate" is shown only while
-        # unlicensed; "Deactivate" only while licensed.
-        self._license_menu = rumps.MenuItem("License")
-        self._license_status_item = rumps.MenuItem("Status: …", callback=None)
-        self._license_menu.add(self._license_status_item)
-        # License details, shown only while licensed.
-        self._license_key_item = rumps.MenuItem("Key: …", callback=None)
-        self._license_menu.add(self._license_key_item)
-        self._license_device_item = rumps.MenuItem("Device: …", callback=None)
-        self._license_menu.add(self._license_device_item)
-        self._license_menu.add(None)
-        self._license_activate_item = rumps.MenuItem(
-            "Activate License…", callback=self.activate_license_dialog
-        )
-        self._license_menu.add(self._license_activate_item)
-        self._license_deactivate_item = rumps.MenuItem(
-            "Deactivate License", callback=self.deactivate_license_action
-        )
-        self._license_menu.add(self._license_deactivate_item)
-        self._license_restore_item = rumps.MenuItem(
-            "Manage License…", callback=self.restore_license
-        )
-        self._license_menu.add(self._license_restore_item)
-        self._license_buy_item = rumps.MenuItem(
-            "Buy License…", callback=self.buy_license
-        )
-        self._license_menu.add(self._license_buy_item)
-
         # Notification preferences are configured directly before Sensitivity.
         self._notifications_menu = rumps.MenuItem(
             "Notifications…", callback=self.open_notifications_window
@@ -2415,7 +2214,6 @@ class MooditoApp(rumps.App):
             self._gestures_menu,
             rumps.MenuItem("Pause", callback=self.toggle_pause),
             None,
-            self._license_menu,
             self._bmc_menu,
             None,
             self._version_item,
@@ -2458,11 +2256,6 @@ class MooditoApp(rumps.App):
         set_symbol_icon(self._pause_item, PAUSE_SYMBOL)
         set_symbol_icon(self._bmc_menu, "cup.and.saucer.fill")
         set_symbol_icon(self._bmc_open_item, "globe")
-        set_symbol_icon(self._license_menu, "key.fill")
-        set_symbol_icon(self._license_buy_item, "cart")
-        set_symbol_icon(self._license_restore_item, "arrow.clockwise")
-        set_symbol_icon(self._license_activate_item, "checkmark.seal")
-        set_symbol_icon(self._license_deactivate_item, "xmark.seal")
         set_symbol_icon(self._quit_item, "power")
         # Reflect the restored display options in the menu items' checkmarks.
         self._emojis_item.state = self._show_emojis
@@ -2474,13 +2267,8 @@ class MooditoApp(rumps.App):
         self._apply_range_lock()
         self._recompute_range_stats()
         self._update_stats_menu()
-        self._apply_license_visibility()
 
         self._worker.start()
-        # If a license is stored, confirm it is still active in the background
-        # and fall back to the unlicensed UI if Lemon Squeezy says otherwise.
-        if self._license_active:
-            threading.Thread(target=self._recheck_license, daemon=True).start()
 
     def _set_menubar(self, icon_path: str | None, title: str | None) -> None:
         """Apply an icon and/or title to the menu bar, skipping no-op updates.
@@ -2613,9 +2401,6 @@ class MooditoApp(rumps.App):
     def refresh(self, _timer) -> None:
         # Hide the grant-access item once camera permission is authorized.
         self._camera_item.hidden = camera_authorization_status() == 3
-
-        # Apply any license state change made by a background license thread.
-        self._consume_license_updates()
 
         gesture_events = self._worker.consume_gesture_events()
 
@@ -2927,20 +2712,8 @@ class MooditoApp(rumps.App):
 
         When on, the range is pinned to a sliding last-24-hours window and the
         manual Range control is locked. When off, the Range becomes editable
-        and keeps whatever window was last shown. Turning it off (to use a
-        custom range) requires an active license.
+        and keeps whatever window was last shown.
         """
-        # Turning the live window off unlocks custom date ranges — a licensed
-        # feature. Block it while unlicensed and keep the option checked.
-        if self._stats_live_24h and not self._license_active:
-            sender.state = True
-            rumps.alert(
-                LICENSE_ALERT_TITLE,
-                "Custom date ranges are a licensed feature.\n\n"
-                "Activate a license to turn off “Last 24 Hours” and choose "
-                "your own range.",
-            )
-            return
         self._stats_live_24h = not self._stats_live_24h
         sender.state = self._stats_live_24h
         if self._stats_live_24h:
@@ -5108,172 +4881,6 @@ class MooditoApp(rumps.App):
     def buy_me_a_coffee(self, _sender) -> None:
         """Open the Buy Me a Coffee page in the default browser."""
         subprocess.run(["open", BMC_URL], check=False)
-
-    def _apply_license_visibility(self) -> None:
-        """Sync menu visibility and status text with the current license state.
-
-        Activate is shown only while unlicensed; Deactivate only while
-        licensed; the Buy Me a Coffee tip jar is hidden once licensed.
-        """
-        active = self._license_active
-        self._license_activate_item.hidden = active
-        self._license_deactivate_item.hidden = not active
-        # Buy is only useful before purchasing; hide it once licensed.
-        self._license_buy_item.hidden = active
-        self._bmc_menu.hidden = active
-        self._license_status_item.title = (
-            "Status: Licensed ✓" if active else "Status: Not licensed"
-        )
-        # License details: shown only while licensed.
-        self._license_key_item.hidden = not active
-        self._license_device_item.hidden = not active
-        if active:
-            with self._license_lock:
-                key = self._license.get("license_key", "")
-                device = self._license.get("instance_name", "")
-            self._license_key_item.title = f"Key: {mask_license_key(key)}"
-            self._license_device_item.title = (
-                f"Device: {device}" if device else "Device: —"
-            )
-        # Custom date ranges are licensed: if the license is gone while a custom
-        # range is active, re-pin to the live last-24-hours window.
-        if not active and getattr(self, "_stats_live_24h", True) is False:
-            self._stats_live_24h = True
-            self._stats_live_item.state = True
-            self._set_default_range()
-            self._apply_range_lock()
-            self._recompute_range_stats()
-            self._update_stats_menu()
-
-    def _consume_license_updates(self) -> None:
-        """Apply any pending license state change on the main thread.
-
-        Background license threads only mutate the shared license fields and
-        set ``_license_dirty``; the actual menu update and any user-facing
-        alert happen here, on the main (UI) thread.
-        """
-        if not self._license_dirty.is_set():
-            return
-        self._license_dirty.clear()
-        self._apply_license_visibility()
-        with self._license_lock:
-            alert = self._license_alert
-            self._license_alert = None
-            notification_event = self._license_notification_event
-            self._license_notification_event = None
-        if notification_event:
-            self._send_notification(notification_event)
-        if alert:
-            rumps.alert(LICENSE_ALERT_TITLE, alert)
-
-    @rumps.timer(LICENSE_RECHECK_INTERVAL)
-    def _periodic_license_check(self, _timer) -> None:
-        """Periodically re-validate an active license while the app runs."""
-        if self._license_active and not self._license_busy.is_set():
-            threading.Thread(target=self._recheck_license, daemon=True).start()
-
-    def _recheck_license(self) -> None:
-        """Background: confirm the stored license is still valid (fallback).
-
-        If Lemon Squeezy reports the license as invalid, the activation is
-        cleared locally and the menu falls back to the unlicensed state. A
-        network/server error is treated as transient and left untouched.
-        """
-        with self._license_lock:
-            key = self._license.get("license_key", "")
-            instance_id = self._license.get("instance_id", "")
-        if validate_license(key, instance_id) != LICENSE_INVALID:
-            # Valid, or could not reach the server (transient) → keep as-is.
-            return
-        clear_license()
-        with self._license_lock:
-            self._license = {}
-            self._license_active = False
-            self._license_notification_event = "license_deactivated"
-        self._license_dirty.set()
-
-    def buy_license(self, _sender) -> None:
-        """Open the Lemon Squeezy storefront to purchase a license."""
-        subprocess.run(["open", LICENSE_BUY_URL], check=False)
-
-    def restore_license(self, _sender) -> None:
-        """Open the Lemon Squeezy customer portal to find a past order."""
-        subprocess.run(["open", LICENSE_RESTORE_URL], check=False)
-
-    def activate_license_dialog(self, _sender) -> None:
-        """Prompt for a license key and activate it (network call off-thread)."""
-        if self._license_busy.is_set():
-            return
-        window = rumps.Window(
-            title="Moodito License",
-            message="Enter your license key:",
-            default_text="",
-            ok="Activate",
-            cancel="Cancel",
-            dimensions=(320, 24),
-        )
-        response = window.run()
-        if response.clicked != 1:
-            return
-        key = response.text.strip()
-        if not key:
-            return
-        self._license_busy.set()
-        self._license_status_item.title = "Status: Activating…"
-        threading.Thread(
-            target=self._activate_worker, args=(key,), daemon=True
-        ).start()
-
-    def _activate_worker(self, key: str) -> None:
-        """Background: activate ``key`` and stage the result for the UI thread."""
-        instance_name = license_instance_name()
-        ok, message, instance_id = activate_license(key, instance_name)
-        if ok:
-            license_data = {
-                "license_key": key,
-                "instance_id": instance_id,
-                "instance_name": instance_name,
-            }
-            save_license(license_data)
-            with self._license_lock:
-                self._license = license_data
-                self._license_active = True
-                self._license_alert = "License activated. Thank you! 🎉"
-                self._license_notification_event = "license_activated"
-        else:
-            with self._license_lock:
-                self._license_alert = f"Could not activate license:\n{message}"
-        self._license_busy.clear()
-        self._license_dirty.set()
-
-    def deactivate_license_action(self, _sender) -> None:
-        """Deactivate the current license (network call off-thread)."""
-        if self._license_busy.is_set():
-            return
-        with self._license_lock:
-            key = self._license.get("license_key", "")
-            instance_id = self._license.get("instance_id", "")
-        self._license_busy.set()
-        self._license_status_item.title = "Status: Deactivating…"
-        threading.Thread(
-            target=self._deactivate_worker, args=(key, instance_id), daemon=True
-        ).start()
-
-    def _deactivate_worker(self, key: str, instance_id: str) -> None:
-        """Background: deactivate the license and stage the UI-thread result."""
-        ok, message = deactivate_license(key, instance_id)
-        if ok:
-            clear_license()
-            with self._license_lock:
-                self._license = {}
-                self._license_active = False
-                self._license_alert = "License deactivated."
-                self._license_notification_event = "license_deactivated"
-        else:
-            with self._license_lock:
-                self._license_alert = f"Could not deactivate license:\n{message}"
-        self._license_busy.clear()
-        self._license_dirty.set()
 
     def export_csv(self, _sender) -> None:
         """Export the raw detection log for the selected date range to a CSV

@@ -42,9 +42,8 @@ Everything lives in the menu bar dropdown — small, fast, and out of your way.
     happy, surprised, angry, sad, no face, 2+ faces, paused, error) plus totals.
     The multi-face row appears immediately after no-face.
 - **🕒 Selectable date range** — by default the insights cover a live, sliding
-  **Last 24 Hours** window. With an active license you can turn that off and use
-  **Since** / **Range…** to compute the insights over any custom start/end you
-  like. Without a license, the range stays pinned to the last 24 hours.
+  **Last 24 Hours** window. Turn it off and use **Range…** to choose a custom
+  start and end for your insights.
 - **✨ AI-powered Mood Tip** — ask your configured AI provider for a detailed,
   personalised wellbeing report based on your selected date range, delivered in
   a scrollable in-app window. **Save as PDF** to export a polished, branded
@@ -87,7 +86,7 @@ Everything lives in the menu bar dropdown — small, fast, and out of your way.
 - **🔔 Configurable notifications** — independently control notifications for
   Privacy audio and screen brightness, Break Timer start/finish, data-range and
   export actions, Mood Tips and PDFs, settings changes, pause/resume, each
-  detected emotion, multiple-face detection, license changes, and quitting. The
+  detected emotion, multiple-face detection, and quitting. The
   grouped, scrollable settings window includes Enable All / Disable All controls
   and a live enabled count.
 - **🖼️ Customisable display** — toggle **Show Emojis** and **Show Labels**
@@ -98,8 +97,6 @@ Everything lives in the menu bar dropdown — small, fast, and out of your way.
   permission.
 - **💾 Export & erase** — **Download (csv)** your raw detection log, or **Erase**
   all collected data at any time. Your data, your call.
-- **🔑 Licensing** — manage your Lemon Squeezy license (buy, activate, deactivate,
-  manage) right from the menu.
 - **☕ Buy Me a Coffee** — a built-in tip jar with a handy QR code if you'd like
   to support development.
 
@@ -182,30 +179,6 @@ Camera frames and raw detection history stay entirely on your Mac. Mood Tip
 generation sends only the summary and activity note described above; AI
 provider setup separately sends a minimal connection-test prompt. Neither
 request includes camera frames.
-
-## Licensing
-
-Moodito integrates with [Lemon Squeezy](https://www.lemonsqueezy.com/) for
-license management. A license unlocks **custom date ranges** for the Insights
-(without one, the insights stay pinned to the live **Last 24 Hours** window). The
-**License** submenu in the menu bar dropdown shows your current **Status**, **Key**,
-and **Device** (when licensed) and offers:
-
-- **Activate License…** — prompts for your key and activates it (shown only while
-  unlicensed)
-- **Deactivate License** — releases this device's activation (shown only while
-  licensed)
-- **Manage License…** — opens your [Lemon Squeezy orders](https://app.lemonsqueezy.com/my-orders)
-  to look up a key you already bought
-- **Buy License…** — opens the [storefront](https://georgiosnikitas.lemonsqueezy.com/)
-
-Activation is verified against the Lemon Squeezy
-[License API](https://docs.lemonsqueezy.com/api/license-api) and stored in
-`~/Library/Application Support/Moodito/license.json`. A licensed copy re-validates
-on launch and periodically in the background; if the key has expired or been
-deactivated elsewhere, Moodito falls back to the unlicensed experience. Network
-errors are treated as transient and never revoke a license. While a license is
-active, the Buy Me a Coffee tip jar is hidden.
 
 ## Support
 
